@@ -191,47 +191,31 @@ the topic's retention. If you keep `order-events` longer or replay further back,
 
 ## 🚀 Quick start
 
-You need **Java 21**, **Maven 3.9+** and **Docker**.
-
-**1. Start the infrastructure** - a database per service and a single-node Kafka, from the
-[`docker-compose.yml`](docker-compose.yml) in the repository root:
+All you need is **Docker**. [`docker/compose.servlet.yml`](docker/compose.servlet.yml) runs both services with a
+database each and a Kafka of their own:
 
 ```bash
-docker compose up -d
+git clone https://github.com/dmitriy-iliyov/spring-transactional-outbox.git
+cd spring-transactional-outbox
+docker compose -f docker/compose.servlet.yml up -d --wait
 ```
 
-| Container | Host port |
-|---|---|
-| `orders-db` (PostgreSQL, database / user / password `orders`) | 5432 |
-| `notifications-db` (PostgreSQL, database / user / password `notifications`) | 5433 |
-| `kafka` | 9092 |
-
-A one-off `kafka-init` container creates the topics, `order-events` with 3 partitions and its dead letter topic
-`order-events-dlt`, and exits; Kafka does not create topics on its own. `docker compose down` stops it all and
-removes its data. The image versions and host ports are set in [`.env`](.env).
-
-**2. Build and start the services** (one terminal each). `install` puts the shared event contract module into your
-local Maven repository, so each service can then be started on its own; the `local` profile logs plain text
-instead of the JSON lines meant for a log shipper. The application tables come from Liquibase,
-the outbox and inbox tables are created by oncebox on startup:
-
-```bash
-mvn clean install -DskipTests
-
-mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local
-DB_PORT=5433 mvn -pl notification-service spring-boot:run -Dspring-boot.run.profiles=local
-```
+The services run from the images published to GHCR; one that cannot be pulled is built from the sources, which
+takes a few minutes the first time, and `--build` rebuilds them from your checkout. `--wait` returns once both
+services report ready. Each
+[GitHub release](https://github.com/dmitriy-iliyov/spring-transactional-outbox/releases) also carries the compose
+files of that version as an archive, so the stack runs without cloning the repository.
 
 | | URL |
 |---|---|
-| order-service | http://localhost:8080 |
-| order-service Swagger UI | http://localhost:8080/swagger-ui.html |
-| notification-service | http://localhost:8081 |
+| order-service | http://localhost:8180 |
+| order-service Swagger UI | http://localhost:8180/swagger-ui.html |
+| notification-service | http://localhost:8181 |
 
-**3. Place an order:**
+**1. Place an order:**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/orders \
+curl -i -X POST http://localhost:8180/api/v1/orders \
   -H "Content-Type: application/json" \
   -H "X-Correlation-Id: checkout-1" \
   -d '{
@@ -242,7 +226,7 @@ curl -i -X POST http://localhost:8080/api/v1/orders \
     ]
   }'
 # HTTP/1.1 201
-# Location: http://localhost:8080/api/v1/orders/1
+# Location: http://localhost:8180/api/v1/orders/1
 # X-Correlation-Id: checkout-1
 # {"id":1,"customerId":1001,"status":"CREATED","total":26.25,"createdAt":"...","cancelledAt":null,"items":[...]}
 ```
@@ -251,20 +235,20 @@ Every response echoes `X-Correlation-Id` (or returns a generated UUID when omitt
 An order takes up to 50 items, each with a whole quantity of at most 1000 and a price with at most 12 integer and 2
 fraction digits; anything else is answered with `400` and the offending field named.
 
-**4. Watch it arrive** - within a moment the notification service has stored one notification for it:
+**2. Watch it arrive** - within a few seconds the notification service has stored one notification for it:
 
 ```bash
-curl "http://localhost:8081/api/v1/notifications?orderId=1"
+curl "http://localhost:8181/api/v1/notifications?orderId=1"
 # [{"id":1,"eventId":"...","orderId":1,"customerId":1001,"type":"ORDER_CREATED","channel":"LOG","createdAt":"..."}]
 ```
 
-**5. Cancel it:**
+**3. Cancel it:**
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/orders/1/cancel
+curl -X POST http://localhost:8180/api/v1/orders/1/cancel
 # {"id":1,"customerId":1001,"status":"CANCELLED",...,"cancelledAt":"..."}
 
-curl "http://localhost:8081/api/v1/notifications?orderId=1"
+curl "http://localhost:8181/api/v1/notifications?orderId=1"
 # [..."type":"ORDER_CREATED"..., ..."type":"ORDER_CANCELLED"...]
 ```
 
@@ -284,16 +268,46 @@ Errors come back as RFC 9457 problem details, with a `type` a client can branch 
 }
 ```
 
-**Everything in containers.** [`docker/compose.servlet.yml`](docker/compose.servlet.yml) runs both services with
-databases and a Kafka of their own, with nothing but Docker on the host:
+**4. Stop it** when you are done - after [seeing the inbox at work](#-see-the-inbox-at-work), say. `down` removes
+the containers, `-v` their data as well:
 
 ```bash
-docker compose -f docker/compose.servlet.yml up -d --wait
+docker compose -f docker/compose.servlet.yml down -v
 ```
 
-`--wait` returns once both services report ready. The order service answers on http://localhost:8180 and the notification service on http://localhost:8181; the
-requests above work the same on these ports. The first start builds the service images from the sources, which
-takes a few minutes. `docker compose -f docker/compose.servlet.yml down` removes the stack.
+### 🛠️ Run from source
+
+To run the services from your IDE or with Maven, you need **Java 21** and **Maven 3.9+** besides Docker. The
+[`docker-compose.yml`](docker-compose.yml) in the repository root starts only the infrastructure:
+
+```bash
+docker compose up -d
+```
+
+| Container | Host port |
+|---|---|
+| `orders-db` (PostgreSQL, database / user / password `orders`) | 5432 |
+| `notifications-db` (PostgreSQL, database / user / password `notifications`) | 5433 |
+| `kafka` | 9092 |
+
+A one-off `kafka-init` container creates the topics, `order-events` with 3 partitions and its dead letter topic
+`order-events-dlt`, and exits; Kafka does not create topics on its own. The image versions and host ports are set
+in [`.env`](.env).
+
+Then build and start the services, one terminal each. `install` puts the shared event contract module into your
+local Maven repository, so each service can then be started on its own; the `local` profile logs plain text
+instead of the JSON lines meant for a log shipper. The application tables come from Liquibase, the outbox and inbox
+tables are created by oncebox on startup:
+
+```bash
+mvn clean install -DskipTests
+
+mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local
+DB_PORT=5433 mvn -pl notification-service spring-boot:run -Dspring-boot.run.profiles=local
+```
+
+The services now answer on http://localhost:8080 and http://localhost:8081; the requests above work the same on
+these ports. `docker compose down -v` stops the infrastructure and removes its data.
 
 **Monitoring.** Both compose files take `--profile observability`, which adds the monitoring of
 [`monitoring/compose.yml`](monitoring/compose.yml): with the root file it watches the services started on the
@@ -360,12 +374,12 @@ acknowledgement or a consumer restart would do. Processed events stay in `outbox
 payload are still there:
 
 ```bash
-EVENT=$(docker compose exec -T orders-db psql -U orders -d orders -Atc \
+EVENT=$(docker compose -f docker/compose.servlet.yml exec -T orders-db psql -U orders -d orders -Atc \
   "SELECT id || ' ' || payload FROM outbox_events
    WHERE event_type = 'order-created' ORDER BY created_at DESC LIMIT 1")
 
 printf 'oncebox_event_id:%s,oncebox_event_type:order-created\t%s\n' "${EVENT%% *}" "${EVENT#* }" \
-  | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+  | docker compose -f docker/compose.servlet.yml exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
       --bootstrap-server kafka:29092 --topic order-events --property parse.headers=true
 ```
 
@@ -373,10 +387,11 @@ The console producer sends the payload with the same headers the outbox sets. Th
 finds the id in `inbox_events`, and skips it:
 
 ```bash
-curl "http://localhost:8081/api/v1/notifications?orderId=1"   # still one ORDER_CREATED notification
+curl "http://localhost:8181/api/v1/notifications?orderId=1"   # still one ORDER_CREATED notification
 ```
 
-Send the same payload under a **new** id, and it is a new event - a second notification is stored. The inbox
+With the services run from source, leave out `-f docker/compose.servlet.yml` and ask the notification service on
+8081. Send the same payload under a **new** id, and it is a new event - a second notification is stored. The inbox
 deduplicates deliveries of one event, not events that happen to look alike.
 
 ## 🧪 Tests
