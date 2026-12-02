@@ -418,6 +418,8 @@ are self-contained and come with a clear definition of done. Start with [CONTRIB
 ## 📚 Learn more
 
 - [Architecture guide](docs/architecture.md) - how the services are built, for changing the code
+- [Observability guide](docs/observability.md) - metrics, dashboards, tracing across the outbox, what to watch
+- [Logging guide](docs/logging.md) - the JSON log format, its fields, shipping to OpenSearch and searching
 - [oncebox](https://github.com/dmitriy-iliyov/oncebox) - the outbox and inbox library behind these services
 - [oncebox documentation](https://dmitriy-iliyov.github.io/oncebox-docs/) - configuration, guarantees, schema
 
