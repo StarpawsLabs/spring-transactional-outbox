@@ -99,6 +99,9 @@ I seen this event id?" - and answers it from one table, in the same transaction 
 | `order-service` | HTTP | stores and cancels orders, publishes `order-created` / `order-cancelled` | transactional outbox + DLQ API |
 | `notification-service` | `order-created`, `order-cancelled` | notifies the customer and stores the notification | `@TransactionalConsumer` inbox |
 
+The [architecture guide](docs/architecture.md) follows a request and an event through each service: the
+transaction boundaries, the outbox event lifecycle, the data model, health and configuration.
+
 ## 🔄 How it works
 
 ### Publishing - `order-service`
@@ -414,6 +417,7 @@ are self-contained and come with a clear definition of done. Start with [CONTRIB
 
 ## 📚 Learn more
 
+- [Architecture guide](docs/architecture.md) - how the services are built, for changing the code
 - [oncebox](https://github.com/dmitriy-iliyov/oncebox) - the outbox and inbox library behind these services
 - [oncebox documentation](https://dmitriy-iliyov.github.io/oncebox-docs/) - configuration, guarantees, schema
 
