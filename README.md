@@ -41,6 +41,8 @@ retrying until it gets through. On the other side, the notification service reco
 - [Keeping the tables small](#-keeping-the-tables-small)
 - [Quick start](#-quick-start)
 - [See the inbox at work](#-see-the-inbox-at-work)
+- [Observability](#-observability)
+- [Load testing](#-load-testing)
 - [Tests](#-tests)
 - [Modules](#-modules)
 
@@ -309,64 +311,6 @@ DB_PORT=5433 mvn -pl notification-service spring-boot:run -Dspring-boot.run.prof
 The services now answer on http://localhost:8080 and http://localhost:8081; the requests above work the same on
 these ports. `docker compose down -v` stops the infrastructure and removes its data.
 
-**Monitoring.** Both compose files take `--profile observability`, which adds the monitoring of
-[`monitoring/compose.yml`](monitoring/compose.yml): with the root file it watches the services started on the
-host and their databases, with the servlet stack the services and databases in it, on host ports of its own so
-both can run at once.
-
-```bash
-docker compose --profile observability up -d
-TRACING_EXPORT_ENABLED=true docker compose -f docker/compose.servlet.yml --profile observability up -d --wait
-```
-
-Traces go to Grafana Tempo. In the servlet stack `TRACING_EXPORT_ENABLED=true` switches their export on; it is
-off by default, so a stack started without the profile does not keep failing to reach a Tempo that is not there.
-A service started on the host exports them once pointed at the Tempo of the root file, the notification service
-with `DB_PORT=5433` as before:
-
-```bash
-MANAGEMENT_OTLP_TRACING_ENDPOINT=http://localhost:4318/v1/traces \
-  mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local
-```
-
-| | Services on the host | Servlet stack |
-|---|---|---|
-| Grafana (`admin` / `admin`) | http://localhost:3000 | http://localhost:3100 |
-| Prometheus | http://localhost:9090 | http://localhost:9190 |
-| Tempo, OTLP over HTTP | http://localhost:4318 | http://localhost:4418 |
-| OpenSearch, on this machine only | http://localhost:9200 | http://localhost:9210 |
-| OpenSearch Dashboards, on this machine only | http://localhost:5601 | http://localhost:5701 |
-
-With the `json-file` profile a service writes its JSON lines to a file as well, which Fluent Bit tails and ships
-to OpenSearch, one `service-logs-<date>` index a day, each deleted after a week. The servlet stack runs
-its services with the profile and their files in a volume; a service started on the host joins with the profile
-and the `logs` directory of the repository:
-
-```bash
-APP_LOGGING_JSON_FILE_DIR=$PWD/logs \
-  mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local,json-file
-```
-
-OpenSearch Dashboards opens on the `service-logs-*` index pattern, with saved searches in Discover: **Orders
-created**, **Orders cancelled**, **Order across both services** (every line naming an order, narrowed with
-`orderId:<id>`) and **Order service errors**.
-
-Grafana comes with its dashboards provisioned from [`monitoring/grafana/dashboards`](monitoring/grafana/dashboards):
-
-- **Outbox** - the events waiting in the table, the rate they reach Kafka, the pollers and the dead letter queue;
-- **Inbox** - the events handled for the first time, the duplicates skipped, failed handling, the dead letter
-  topic and the consumer lag;
-- **Orders and notifications** - orders placed and cancelled, requests turned away, the HTTP API, the connection
-  pools and the JVM of both services;
-- **PostgreSQL** - connections, transactions, cache and locks of both databases, and the size, dead rows and
-  vacuum state of their tables, the outbox and inbox tables among them;
-- **Traces** - the latency of the order API with exemplars that open the trace of a request, and the recent and
-  failed traces of both services.
-
-Stop it with the same profile, or its containers are left running: `docker compose --profile observability down`,
-and `docker compose -f docker/compose.servlet.yml --profile observability down` for the servlet stack. `down -v`
-also drops the collected data.
-
 ## 🔁 See the inbox at work
 
 Send the last `order-created` event to Kafka **once more, under its original id** - exactly what a lost
@@ -393,6 +337,109 @@ curl "http://localhost:8181/api/v1/notifications?orderId=1"   # still one ORDER_
 With the services run from source, leave out `-f docker/compose.servlet.yml` and ask the notification service on
 8081. Send the same payload under a **new** id, and it is a new event - a second notification is stored. The inbox
 deduplicates deliveries of one event, not events that happen to look alike.
+
+## 🔭 Observability
+
+Both compose files take `--profile observability`, which adds the monitoring of
+[`monitoring/compose.yml`](monitoring/compose.yml): with the servlet stack it watches the services and databases in
+it, with the root file the services started on the host and their databases, on host ports of its own so both can
+run at once.
+
+```bash
+TRACING_EXPORT_ENABLED=true docker compose -f docker/compose.servlet.yml --profile observability up -d --wait
+docker compose --profile observability up -d     # for the services run from source
+```
+
+| | Servlet stack | Services on the host |
+|---|---|---|
+| Grafana (`admin` / `admin`) | http://localhost:3100 | http://localhost:3000 |
+| Prometheus | http://localhost:9190 | http://localhost:9090 |
+| Tempo, OTLP over HTTP | http://localhost:4418 | http://localhost:4318 |
+| OpenSearch, on this machine only | http://localhost:9210 | http://localhost:9200 |
+| OpenSearch Dashboards, on this machine only | http://localhost:5701 | http://localhost:5601 |
+
+Stop it with the same profile, or its containers are left running:
+`docker compose -f docker/compose.servlet.yml --profile observability down` for the servlet stack and
+`docker compose --profile observability down` for the root file, with `-v` to drop the collected data.
+
+### 📊 Metrics and dashboards
+
+Both services expose `/actuator/prometheus`: the outbox and inbox metrics of oncebox, the order creations turned
+away by the rate limits and the bulkhead, and the usual HTTP, connection pool, Kafka client and JVM metrics, all
+tagged with the `application`. Grafana comes with its dashboards provisioned from
+[`monitoring/grafana/dashboards`](monitoring/grafana/dashboards):
+
+- **Outbox** - the events waiting in the table, the rate they reach Kafka, the pollers and the dead letter queue;
+- **Inbox** - the events handled for the first time, the duplicates skipped, failed handling, the dead letter
+  topic and the consumer lag;
+- **Orders and notifications** - orders placed and cancelled, requests turned away, the HTTP API, the connection
+  pools and the JVM of both services;
+- **PostgreSQL** - connections, transactions, cache and locks of both databases, and the size, dead rows and
+  vacuum state of their tables, the outbox and inbox tables among them;
+- **Traces** - the latency of the order API with exemplars that open the trace of a request, and the recent and
+  failed traces of both services.
+
+Every metric and what each panel answers are in the [observability guide](docs/observability.md).
+
+### 🔍 Structured logging
+
+Outside the `local` profile every log line is a JSON object with the `traceId` and `spanId` of the work in progress
+and, in the order service, the `correlationId`, `orderId` and `customerId` of the request. With the `json-file`
+profile a service writes its lines to a file as well, which Fluent Bit tails and ships to OpenSearch, one
+`service-logs-<date>` index a day, each deleted after a week. The servlet stack runs its services with the profile
+and their files in a volume; a service started on the host joins with the profile and the `logs` directory of the
+repository:
+
+```bash
+APP_LOGGING_JSON_FILE_DIR=$PWD/logs \
+  mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local,json-file
+```
+
+OpenSearch Dashboards opens on the `service-logs-*` index pattern, with saved searches in Discover: **Orders
+created**, **Orders cancelled**, **Order across both services** (every line naming an order, narrowed with
+`orderId:<id>`) and **Order service errors**. The fields and the shipping are described in the
+[logging guide](docs/logging.md).
+
+### 🔗 Distributed tracing
+
+Traces go to Grafana Tempo. In the servlet stack `TRACING_EXPORT_ENABLED=true` switches their export on; it is
+off by default, so a stack started without the profile does not keep failing to reach a Tempo that is not there.
+A service started on the host exports them once pointed at the Tempo of the root file, the notification service
+with `DB_PORT=5433` as before:
+
+```bash
+MANAGEMENT_OTLP_TRACING_ENDPOINT=http://localhost:4318/v1/traces \
+  mvn -pl order-service spring-boot:run -Dspring-boot.run.profiles=local
+```
+
+An event is sent by a poller after the request has ended, so it cannot carry the request's span on. The order
+service writes the request's W3C `traceparent` into the event instead, and the notification service handles the
+event in a span that links back to it: in Tempo, the handling of a notification leads to the request that placed
+the order.
+
+## ⚡ Load testing
+
+[Gatling](https://gatling.io/) simulations in [`tests/load-tests`](tests/load-tests/README.md) create orders
+against a running stack and fail the run when more than 1% of the requests fail or the 95th percentile is above
+500 ms. A load test sends everything from one address, so the stack is started with the rate limits raised:
+
+```bash
+ORDER_RATE_LIMIT_GLOBAL_CAPACITY=1000 ORDER_RATE_LIMIT_PER_IP_CAPACITY=1000 \
+  docker compose -f docker/compose.servlet.yml --profile observability up -d --wait
+
+./mvnw -pl tests/load-tests gatling:test -DbaseUrl=http://localhost:8180 -Dprofile=steady
+```
+
+| Profile | Load | Answers |
+|---|---|---|
+| `smoke` (default) | 5 requests a second for 30 s | does the service answer under a light load; CI runs it on every pull request |
+| `steady` | a ramp to 50 requests a second, held for 5 min | the latency of a sustained load |
+| `peak` | 10 to 50 requests a second in 5 steps of 10, a minute each | the rate at which the latency starts to climb |
+
+Rates and durations are system properties (`-Drps=200 -DdurationSeconds=600`). The HTML report is written to
+`tests/load-tests/target/gatling/`. While a run is going, the **Outbox** dashboard shows whether publishing keeps
+up with the writes - the pending events should stay flat - and **Orders and notifications** shows the API latency
+and the connection pools.
 
 ## 🧪 Tests
 
@@ -423,6 +470,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the test conventions.
 | `tests/order-service-e2e-tests` | end-to-end tests of `order-service`, including a Kafka outage |
 | `notification-service` | transactional inbox, notifications and their API, dead letter topic |
 | `tests/notification-service-e2e-tests` | end-to-end tests of `notification-service`: redelivery, failures, dead letters |
+| [`tests/load-tests`](tests/load-tests/README.md) | Gatling simulations of order creation against a running stack |
 
 ## 🤝 Contributing
 
